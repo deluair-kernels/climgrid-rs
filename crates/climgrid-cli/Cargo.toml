@@ -1,0 +1,15 @@
+[package]
+name="climgrid-cli"
+version="0.1.0"
+edition="2024"
+license="MIT"
+[dependencies]
+anyhow="1"
+serde_json="1"
+climgrid-core={path="../climgrid-core"}
+[[bin]]
+name="climgrid"
+path="src/main.rs"
+[[bin]]
+name="kernel"
+path="../../benchmarks/kernel.rs"

@@ -1,0 +1,17 @@
+[package]
+name="climgrid-core"
+version="0.1.0"
+edition="2024"
+license="MIT"
+[dependencies]
+anyhow="1"
+serde_json="1"
+grib-reader={version="0.8",default-features=false,features=["png"]}
+netcdf-reader={version="0.13",default-features=false,features=["netcdf4"]}
+blosc-decode="0.3"
+flate2="1"
+arrow-array="60"
+arrow-schema="60"
+parquet={version="60",default-features=false,features=["arrow","snap"]}
+ureq={version="3",default-features=false,features=["rustls-no-provider","rustls-webpki-roots"]}
+rustls-pure="0.15"

@@ -1,0 +1,10 @@
+{
+  "longitude_edges": [198.75,201.25,203.75,206.25],
+  "latitude_edges": [76.25,73.75,71.25],
+  "regions": "examples/regions.geojson",
+  "x": {"format":"netcdf","path":"crates/climgrid-core/tests/data/air.nc","variable":"air"},
+  "temperature_offset": -273.15,
+  "metric": "exceed",
+  "base": -29,
+  "window": 2
+}
