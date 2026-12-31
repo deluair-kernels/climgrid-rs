@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use flate2::read::{GzDecoder, ZlibDecoder};
-use grib_reader::GribFile;
+use grib_reader::{FixedSurface, GribFile, GridDefinition, Parameter};
 use netcdf_reader::{NcFile, NcSliceInfo, NcSliceInfoElem};
 use serde_json::Value;
 use std::{
@@ -20,7 +20,7 @@ pub struct Netcdf {
     t: u64,
     n: u64,
     shape: [usize; 2],
-    rank: usize,
+    slice: NcSliceInfo,
 }
 impl Netcdf {
     pub fn open(path: impl AsRef<Path>, name: &str) -> Result<Self> {
@@ -31,13 +31,24 @@ impl Netcdf {
             [y, x] => (1, y, x),
             _ => bail!("expected [time,] y,x"),
         };
+        let mut selections = vec![];
+        if dims.len() == 3 {
+            selections.push(NcSliceInfoElem::Index(0))
+        }
+        for end in [y, x] {
+            selections.push(NcSliceInfoElem::Slice {
+                start: 0,
+                end,
+                step: 1,
+            })
+        }
         Ok(Self {
             file,
             name: name.into(),
             t: 0,
             n,
             shape: [y.try_into()?, x.try_into()?],
-            rank: dims.len(),
+            slice: NcSliceInfo { selections },
         })
     }
 }
@@ -49,20 +60,12 @@ impl Frames for Netcdf {
         if self.t == self.n {
             return Ok(false);
         }
-        let mut selections = vec![];
-        if self.rank == 3 {
-            selections.push(NcSliceInfoElem::Index(self.t))
-        }
-        for end in self.shape {
-            selections.push(NcSliceInfoElem::Slice {
-                start: 0,
-                end: end as u64,
-                step: 1,
-            })
+        if self.slice.selections.len() == 3 {
+            self.slice.selections[0] = NcSliceInfoElem::Index(self.t);
         }
         let data = self
             .file
-            .read_variable_slice_unpacked_masked(&self.name, &NcSliceInfo { selections })?;
+            .read_variable_slice_unpacked_masked(&self.name, &self.slice)?;
         ensure!(data.len() == out.len(), "NetCDF plane size mismatch");
         out.copy_from_slice(data.as_slice().context("non-contiguous plane")?);
         self.t += 1;
@@ -70,7 +73,14 @@ impl Frames for Netcdf {
     }
 }
 
+type FieldIdentity = (
+    GridDefinition,
+    Parameter,
+    Option<FixedSurface>,
+    Option<FixedSurface>,
+);
 pub struct Grib {
+    identity: Option<FieldIdentity>,
     input: BufReader<File>,
     field: String,
     file: Option<GribFile>,
@@ -80,6 +90,7 @@ pub struct Grib {
 impl Grib {
     pub fn open(path: impl AsRef<Path>, field: &str) -> Result<Self> {
         let mut s = Self {
+            identity: None,
             input: BufReader::new(File::open(path)?),
             field: field.into(),
             file: None,
@@ -95,12 +106,35 @@ impl Grib {
                 while self.index < file.message_count() {
                     let msg = file.message(self.index)?;
                     if self.field == "*" || msg.parameter_name() == self.field {
-                        let (nx, ny) = msg.grid_shape();
+                        let grid = msg.grid_definition();
                         ensure!(
-                            self.shape == [0, 0] || self.shape == [ny, nx],
-                            "GRIB grid changed shape"
+                            matches!(
+                                grid,
+                                GridDefinition::LatLon(_) | GridDefinition::RegularGaussian(_)
+                            ),
+                            "expected rectilinear geographic GRIB grid"
                         );
-                        self.shape = [ny, nx];
+                        let product = msg.product_definition();
+                        let first = product.and_then(|p| p.first_surface());
+                        let second = product.and_then(|p| p.second_surface());
+                        if let Some((g, param, lo, hi)) = &self.identity {
+                            ensure!(
+                                grid == g
+                                    && param == msg.parameter()
+                                    && lo.as_ref() == first
+                                    && hi.as_ref() == second,
+                                "GRIB grid, parameter or level changed"
+                            );
+                        } else {
+                            self.identity = Some((
+                                grid.clone(),
+                                msg.parameter().clone(),
+                                first.cloned(),
+                                second.cloned(),
+                            ));
+                            let (nx, ny) = msg.grid_shape();
+                            self.shape = [ny, nx];
+                        }
                         return Ok(true);
                     }
                     self.index += 1;
@@ -206,7 +240,8 @@ pub struct Zarr<S> {
     dtype: String,
     codec: String,
     sep: String,
-    fill: f64,
+    missing: Vec<f64>,
+    range: [f64; 2],
     scale: f64,
     offset: f64,
     t: usize,
@@ -271,15 +306,60 @@ impl<S: Store> Zarr<S> {
             Some(b) => serde_json::from_slice(&b)?,
             None => Value::Null,
         };
-        let fill = attrs["_FillValue"]
-            .as_f64()
-            .or(v["fill_value"].as_f64())
-            .unwrap_or(f64::NAN);
-        let fill = if dtype.ends_with("f4") {
-            fill as f32 as f64
-        } else {
-            fill
+        let packed = |v: &Value| -> Result<f64> {
+            let n = v.as_f64().context("expected numeric packed attribute")?;
+            Ok(if dtype.ends_with("f4") {
+                n as f32 as f64
+            } else {
+                n
+            })
         };
+        let mut missing = Vec::new();
+        for v in [
+            &v["fill_value"],
+            &attrs["_FillValue"],
+            &attrs["missing_value"],
+        ] {
+            let values = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
+            for code in values {
+                if !code.is_null()
+                    && !matches!(code.as_str(), Some("NaN" | "Infinity" | "-Infinity"))
+                {
+                    missing.push(packed(code)?);
+                }
+            }
+        }
+        let range = if let Some(v) = attrs.get("valid_range") {
+            ensure!(
+                v.as_array().is_some_and(|a| a.len() == 2),
+                "bad valid_range"
+            );
+            [packed(&v[0])?, packed(&v[1])?]
+        } else {
+            [
+                attrs
+                    .get("valid_min")
+                    .map(packed)
+                    .transpose()?
+                    .unwrap_or(f64::NEG_INFINITY),
+                attrs
+                    .get("valid_max")
+                    .map(packed)
+                    .transpose()?
+                    .unwrap_or(f64::INFINITY),
+            ]
+        };
+        ensure!(range[0] <= range[1], "reversed valid range");
+        let scale = attrs
+            .get("scale_factor")
+            .map(|v| v.as_f64().context("bad scale_factor"))
+            .transpose()?
+            .unwrap_or(1.);
+        let offset = attrs
+            .get("add_offset")
+            .map(|v| v.as_f64().context("bad add_offset"))
+            .transpose()?
+            .unwrap_or(0.);
         ensure!(count(&chunk)? <= 1 << 27, "chunk exceeds safety limit");
         count(&shape)?;
         Ok(Self {
@@ -289,9 +369,10 @@ impl<S: Store> Zarr<S> {
             dtype,
             codec: codec.into(),
             sep: sep.into(),
-            fill,
-            scale: attrs["scale_factor"].as_f64().unwrap_or(1.),
-            offset: attrs["add_offset"].as_f64().unwrap_or(0.),
+            missing,
+            range,
+            scale,
+            offset,
             t: 0,
             block: vec![],
             block_start: 0,
@@ -312,6 +393,7 @@ impl<S: Store> Zarr<S> {
         let width = (self.dtype.as_bytes()[2] - b'0') as usize;
         let len = count(&self.chunk)? * width;
         let mut raw = Vec::new();
+        let mut scratch = blosc_decode::Scratch::new();
         for j in (0..ny).step_by(cy) {
             for i in (0..nx).step_by(cx) {
                 let key = format!(
@@ -331,7 +413,7 @@ impl<S: Store> Zarr<S> {
                     "blosc" => {
                         raw.resize(len, 0);
                         ensure!(
-                            blosc_decode::decompress_into(&bytes, &mut raw)? == len,
+                            scratch.decompress_into(&bytes, &mut raw)? == len,
                             "bad Blosc size"
                         )
                     }
@@ -369,7 +451,11 @@ impl<S: Store> Zarr<S> {
                                 "i1" => bits as i8 as f64,
                                 _ => bits as f64,
                             };
-                            if x != self.fill {
+                            if x.is_finite()
+                                && x >= self.range[0]
+                                && x <= self.range[1]
+                                && !self.missing.contains(&x)
+                            {
                                 *out = x * self.scale + self.offset
                             }
                         }

@@ -15,3 +15,4 @@ arrow-schema="60"
 parquet={version="60",default-features=false,features=["arrow","snap"]}
 ureq={version="3",default-features=false,features=["rustls-no-provider","rustls-webpki-roots"]}
 oxitls-rustcrypto-provider="0.3"
+csv="1.4"

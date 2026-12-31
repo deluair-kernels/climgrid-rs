@@ -22,6 +22,7 @@ impl Panel {
             Field::new("end", DataType::UInt64, false),
             Field::new("observations", DataType::UInt64, false),
             Field::new("value", DataType::Float64, true),
+            Field::new("valid_area_sr", DataType::Float64, false),
         ]))
     }
     pub fn batches(
@@ -33,7 +34,15 @@ impl Panel {
         ensure!(
             self.window > 0
                 && self.temperature_offset.is_finite()
+                && self.metric.valid()
                 && !self.ids.is_empty()
+                && self.ids.iter().all(|id| !id.trim().is_empty())
+                && self
+                    .ids
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == self.ids.len()
                 && self.ids.len() == self.weights.len(),
             "invalid panel configuration"
         );
@@ -50,7 +59,10 @@ impl Panel {
         let mut a = vec![0.; self.weights.size];
         let mut b = vec![0.; if y.is_some() { a.len() } else { 0 }];
         let mut sums = vec![Sum::default(); self.ids.len()];
+        let schema = Self::schema();
         let mut values = vec![0.; sums.len()];
+        let mut areas = vec![0.; sums.len()];
+        let mut compensation = vec![0.; sums.len()];
         let mut counts = vec![0u64; sums.len()];
         let ids: ArrayRef = Arc::new(StringArray::from(
             self.ids.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -76,7 +88,11 @@ impl Panel {
                 self.weights.apply(&a, &b, self.metric, &mut sums)?;
                 for (i, s) in sums.iter().enumerate() {
                     if let Some(v) = s.mean() {
-                        values[i] += v;
+                        let increment = v - compensation[i];
+                        let next = values[i] + increment;
+                        compensation[i] = (next - values[i]) - increment;
+                        values[i] = next;
+                        areas[i] += s.area;
                         counts[i] += 1
                     }
                 }
@@ -91,17 +107,22 @@ impl Panel {
                         .map(|(&v, &n)| (n > 0).then_some(if mean { v / n as f64 } else { v })),
                 );
                 emit(RecordBatch::try_new(
-                    Self::schema(),
+                    schema.clone(),
                     vec![
                         ids.clone(),
                         Arc::new(UInt64Array::from(vec![start; sums.len()])),
                         Arc::new(UInt64Array::from(vec![end; sums.len()])),
                         Arc::new(UInt64Array::from(counts.clone())),
                         Arc::new(result),
+                        Arc::new(Float64Array::from_iter_values(
+                            areas.iter().map(|a| a / (end - start) as f64),
+                        )),
                     ],
                 )?)?;
                 start = end;
                 values.fill(0.);
+                compensation.fill(0.);
+                areas.fill(0.);
                 counts.fill(0);
             }
             if !more {

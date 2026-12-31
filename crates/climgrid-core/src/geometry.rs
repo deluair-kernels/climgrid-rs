@@ -37,6 +37,7 @@ impl Grid {
         Weights {
             size: (self.x.len() - 1) * (self.y.len() - 1),
             uniform: vec![],
+            runs: vec![],
             entries: vec![],
             offsets: vec![0],
         }
@@ -44,7 +45,14 @@ impl Grid {
     /// Factor the spherical overlap into independent longitude and latitude intervals.
     pub fn regrid(&self, dst: &Grid) -> Weights {
         let xs = overlaps(&self.x, &dst.x, true);
-        let ys = overlaps(&self.y, &dst.y, false);
+        let mut ys = overlaps(&self.y, &dst.y, false);
+        // Visit source rows in destination traversal order so partial
+        // boundary rows can be reused by consecutive latitude bands.
+        if dst.y[0] > dst.y[1] {
+            for row in &mut ys {
+                row.reverse();
+            }
+        }
         let mut w = self.weights();
         for row in &ys {
             for col in &xs {
@@ -159,9 +167,15 @@ fn overlaps(src: &[f64], dst: &[f64], lon: bool) -> Vec<Vec<(usize, f64)>> {
                 if l + shift >= b {
                     break;
                 }
-                let u = a.max(l + shift).to_radians();
-                let v = b.min(h + shift).to_radians();
-                out.push((i, if lon { v - u } else { v.sin() - u.sin() }))
+                let u = a.max(l + shift);
+                let v = b.min(h + shift);
+                let span = (v - u).to_radians();
+                let width = if lon {
+                    span
+                } else {
+                    2. * ((v + u) * 0.5).to_radians().cos() * (span * 0.5).sin()
+                };
+                out.push((i, width))
             }
         }
     }
@@ -195,17 +209,31 @@ fn integral(ring: &[Point], origin: f64) -> f64 {
     }
     let mut p = ring[ring.len() - 1];
     let mut area = 0.;
-    let offset = origin.to_radians().sin();
+
     for &q in ring {
         let d = (q[1] - p[1]).to_radians() * 0.5;
-        let avg = ((q[1] + p[1]) * 0.5).to_radians().sin() * if d == 0. { 1. } else { d.sin() / d };
-        area += (p[0] - q[0]).to_radians() * (avg - offset);
+        let mid = (q[1] + p[1]) * 0.5;
+        let delta = 2.
+            * ((mid + origin) * 0.5).to_radians().cos()
+            * ((mid - origin) * 0.5).to_radians().sin();
+        let correction = if d.abs() < 1e-4 {
+            d * d * (d * d / 120. - 1. / 6.)
+        } else {
+            d.sin() / d - 1.
+        };
+        area += (p[0] - q[0]).to_radians() * (delta + mid.to_radians().sin() * correction);
         p = q;
     }
     area
 }
 #[derive(Debug)]
+pub(crate) struct Run {
+    pub cells: std::ops::Range<usize>,
+    pub area: f64,
+}
+#[derive(Debug)]
 pub struct Weights {
+    pub(crate) runs: Vec<Vec<Run>>,
     pub(crate) uniform: Vec<Option<(usize, Vec<f64>)>>,
     pub(crate) size: usize,
     pub(crate) offsets: Vec<usize>,
@@ -233,6 +261,23 @@ impl Weights {
             }
             (i, sums)
         }));
+        // Compress repeated adjacent weights for conservative mean remaps.
+        // Leave irregular rows on the original sparse path.
+        let mut runs = Vec::new();
+        if row.len() >= 8 {
+            for span in row.chunk_by(|&(i, a), &(j, b)| i + 1 == j && a == b) {
+                if runs.len() == row.len() / 8 {
+                    runs = Vec::new();
+                    break;
+                }
+                let (first, area) = span[0];
+                runs.push(Run {
+                    cells: first..first + span.len(),
+                    area,
+                });
+            }
+        }
+        self.runs.push(runs);
         self.offsets.push(self.entries.len());
     }
 
@@ -247,9 +292,11 @@ impl Weights {
         size: usize,
         rows: impl IntoIterator<Item = Vec<(usize, f64)>>,
     ) -> Result<Self> {
+        ensure!(size > 0, "empty source grid");
         let mut w = Self {
             size,
             uniform: vec![],
+            runs: vec![],
             offsets: vec![0],
             entries: vec![],
         };

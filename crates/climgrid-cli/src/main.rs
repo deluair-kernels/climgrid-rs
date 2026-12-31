@@ -7,13 +7,20 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .with_context(|| format!("expected string {key}"))
 }
-fn source(v: &Value) -> Result<Box<dyn Frames>> {
+fn source(v: &Value, shape: [usize; 2]) -> Result<Box<dyn Frames>> {
     let path = string(v, "path")?;
     Ok(match string(v, "format")? {
         "netcdf" => Box::new(Netcdf::open(path, string(v, "variable")?)?),
         "grib2" => Box::new(Grib::open(path, string(v, "variable")?)?),
         "zarr" => Box::new(Zarr::open(Location::new(path))?),
-        _ => bail!("expected netcdf, grib2 or zarr"),
+        format @ ("csv" | "json" | "jsonl") => Box::new(Table::open(
+            path,
+            format,
+            shape,
+            from_value(v["columns"].clone())?,
+            from_value(v.get("scale_factor").cloned().unwrap_or(1.into()))?,
+        )?),
+        _ => bail!("expected netcdf, grib2, zarr, csv, json or jsonl"),
     })
 }
 fn main() -> Result<()> {
@@ -57,10 +64,6 @@ fn main() -> Result<()> {
             _ => bail!("feature requires id"),
         });
     }
-    ensure!(
-        ids.iter().collect::<std::collections::HashSet<_>>().len() == ids.len(),
-        "duplicate region ids"
-    );
     let panel = Panel {
         grid_shape: grid.shape(),
         weights: grid.polygons(&regions)?,
@@ -69,8 +72,8 @@ fn main() -> Result<()> {
         window: from_value(v.get("window").cloned().unwrap_or(1.into()))?,
         temperature_offset: from_value(v.get("temperature_offset").cloned().unwrap_or(0.into()))?,
     };
-    let mut x = source(&v["x"])?;
-    let mut y = v.get("y").map(source).transpose()?;
+    let mut x = source(&v["x"], grid.shape())?;
+    let mut y = v.get("y").map(|v| source(v, grid.shape())).transpose()?;
     let mut file = fs::File::create_new(&args[2])?;
     if let Err(e) = panel.parquet(
         x.as_mut(),
