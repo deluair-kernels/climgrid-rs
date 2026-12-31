@@ -27,6 +27,6 @@ Run `scripts/verify.sh` at the root. Release tests live in `crates/climgrid-core
 | `paired_streams_and_short_read` | Accumulate paired NetCDF/Zarr GDD and reject unequal stream lengths. |
 | `parquet_roundtrip` | Read back Arrow values, partial windows, observation counts and null regions from the serialized file. |
 
-`scripts/smoke.py` compares CLI output bytes for GRIB2, NetCDF4 and an HTTP Zarr store. `scripts/fixtures.py` documents how to rebuild the checked-in test subset from the benchmark source. Only this optional encoding step uses ecCodes and netCDF4 Python packages.
+`scripts/smoke.py` compares CLI output bytes for GRIB2, NetCDF4 and an HTTP Zarr store. The publication run also used `CLIMGRID_TEST_HTTPS=1` to fetch the same chunks over verified HTTPS from GitHub and compare the entire Parquet file. `scripts/fixtures.py` documents how to rebuild the checked-in test subset from the benchmark source. Only this optional encoding step uses ecCodes and netCDF4 Python packages.
 
 `benchmarks/check.py` verifies the source digest, prepares identical binary inputs, invokes `kernel.rs` and `reference.c`, and rejects any byte mismatch against NumPy/SciPy before writing [results.json](../benchmarks/results.json). The benchmark uses a single regular-grid exceedance workload. Public-cloud throughput, rare packing templates and other metrics are outside its coverage.

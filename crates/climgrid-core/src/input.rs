@@ -161,7 +161,9 @@ impl Location {
                 .timeout_global(Some(std::time::Duration::from_secs(120)))
                 .tls_config(
                     ureq::tls::TlsConfig::builder()
-                        .unversioned_rustls_crypto_provider(rustls_pure::provider().into())
+                        .unversioned_rustls_crypto_provider(
+                            oxitls_rustcrypto_provider::provider().into(),
+                        )
                         .build(),
                 )
                 .build()

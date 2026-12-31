@@ -56,19 +56,19 @@ Median in-process time on Apple M4 from [benchmarks/results.json](benchmarks/res
 
 | Implementation | Median (ms) | Rust speedup |
 |---|---:|---:|
-| Rust release | 3.737 | 1.00× |
-| Clang -O3 | 5.009 | 1.34× |
-| NumPy + SciPy | 67.270 | 18.00× |
+| Rust release | 1.574 | 1.00× |
+| Clang -O3 | 2.172 | 1.38× |
+| NumPy + SciPy | 25.305 | 16.07× |
 
 The [measurement file](benchmarks/results.json) records all samples, compiler versions and output SHA-256 digests. The kernel computes the finite-area fraction above 30 °C for each latitude band in 2,920 × 25 × 53 NCEP observations from [xarray-data](https://github.com/pydata/xarray-data/blob/master/air_temperature.nc). Each implementation warms up twice and times nine in-process runs. All 73,000 doubles must agree byte for byte. Rust uses its contiguous equal-area fast path, Clang uses a general sparse loop, and NumPy/SciPy applies CSR weights per frame. These timings exclude startup, decoding, plan construction and output I/O. They do not predict irregular polygon or trigonometric throughput.
 
-Run `scripts/verify.sh` with Rust (rustfmt and Clippy), Clang, curl, Python 3, NumPy and SciPy on a little-endian host. The first benchmark downloads the checksum-pinned NetCDF file into `target/`. Verification is local and regenerates the JSON.
+Run `scripts/verify.sh` with Rust (rustfmt and Clippy), Clang, curl, Python 3, NumPy and SciPy on a little-endian host. The first benchmark downloads the checksum-pinned NetCDF file into `target/`. Verification is local and regenerates the JSON. Set `CLIMGRID_TEST_HTTPS=1` to also compare the published Zarr subset over HTTPS.
 
 ## Scope
 
 - Rectilinear geographic grids on a sphere, valid non-overlapping MultiPolygon parts, no topology repair or reprojection. Pair sources by frame order. Check timestamps, units, levels and coordinates before processing. Shape and stream length are enforced.
 - GRIB2 streams use consecutive messages up to 1 GiB, north-up decode, simple/complex, IEEE and PNG packing. JPEG2000 and CCSDS are disabled. NetCDF supports numeric [time, y, x] or [y, x] variables with CF masking and unpacking, including NetCDF4/HDF5 within the Rust decoder's filter support.
-- Zarr v2 accepts C-order [time, y, x], float32/64, int8/16/32 and uint8/16, raw, gzip, zlib or Blosc, without separate filters. Numeric fill values and absent chunks are treated as missing. Direct array URLs support anonymous HTTP or TLS 1.3. Implement `Store` for authenticated transport. Decoded blocks are capped at 256 MiB or one plane, whichever is larger, plus chunk scratch. Deep chunks may be fetched repeatedly.
+- Zarr v2 accepts C-order [time, y, x], float32/64, int8/16/32 and uint8/16, raw, gzip, zlib or Blosc, without separate filters. Numeric fill values and absent chunks are treated as missing. Direct array URLs support anonymous HTTP or HTTPS. Implement `Store` for authenticated transport. Decoded blocks are capped at 256 MiB or one plane, whichever is larger, plus chunk scratch. Deep chunks may be fetched repeatedly.
 - The zero-allocation guarantee covers `Weights::apply`. Readers, geometry construction, Arrow batches and Parquet encoding allocate. See the [codebase ledger](docs/CODEBASE_LEDGER.md) for verification coverage.
 
 MIT licensed. NCEP reanalysis data provided by NOAA PSL via xarray-data.

@@ -2,6 +2,7 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -24,3 +25,10 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), handler)
                    "variable": "*"}
     assert run("grib.parquet") == baseline
     server.shutdown()
+    if os.getenv("CLIMGRID_TEST_HTTPS"):
+        config["x"] = {
+            "format": "zarr",
+            "path": "https://raw.githubusercontent.com/deluair/climgrid-rs/"
+                    "75cab60414bfe997be7e0ede5c1b2634d5075398/crates/climgrid-core/tests/data/air.zarr",
+        }
+        assert run("https.parquet") == baseline
